@@ -1,0 +1,281 @@
+<!doctype html>
+<!--
+  MarginBack — 1-page Commission Leakage & Savings Audit
+  Letter size (8.5in x 11in). Jinja fills in the double-curly-brace parts.
+
+  Print / save to PDF from the browser:
+    Ctrl+P -> Destination "Save as PDF" -> Paper size Letter -> Margins None
+    -> turn ON "Background graphics". (Production will use WeasyPrint instead.)
+
+  Fonts: system fonts only, so printing works offline and WeasyPrint needs
+  nothing installed. Later you can self-host a font file and add @font-face.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MarginBack audit — {{ r.name }}</title>
+<style>
+  /* ---------- Page setup ---------- */
+  @page { size: Letter; margin: 0; }
+
+  :root {
+    --ink:      #14232b;   /* deep blue-black text */
+    --muted:    #566870;
+    --line:     #d5dfdb;
+    --mist:     #edf4f1;   /* soft green-grey panels */
+    --green:    #17795a;   /* margin kept */
+    --green-dk: #0f5a42;
+    --leak:     #c93a22;   /* margin lost */
+    --leak-bg:  #fbeeea;
+    --serif: Georgia, "Times New Roman", "DejaVu Serif", serif;
+    --sans:  "Segoe UI", "Helvetica Neue", Helvetica, Arial, "DejaVu Sans", sans-serif;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  html {
+    -webkit-print-color-adjust: exact;   /* keep colored backgrounds in print */
+    print-color-adjust: exact;
+  }
+
+  body {
+    font-family: var(--sans);
+    color: var(--ink);
+    font-size: 10pt;
+    line-height: 1.4;
+    background: #dfe6e3;
+  }
+
+  .page {
+    width: 8.5in;
+    height: 11in;
+    margin: 0 auto;
+    padding: 0.45in 0.55in;
+    background: #fff;
+    display: flex;
+    flex-direction: column;
+    gap: 0.17in;
+    overflow: hidden;
+  }
+
+  @media screen {
+    .page { margin: 24px auto; box-shadow: 0 8px 32px rgba(20, 35, 43, 0.18); }
+  }
+  @media print {
+    body { background: #fff; }
+    .page { margin: 0; box-shadow: none; break-after: avoid; }
+  }
+
+  h2 { font-size: 11pt; font-weight: 700; margin-bottom: 0.07in; }
+
+  /* ---------- Header ---------- */
+  .top {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-end;
+    padding-bottom: 0.12in;
+    border-bottom: 2px solid var(--ink);
+  }
+  .brand { font-family: var(--serif); font-size: 21pt; font-weight: 700; letter-spacing: -0.02em; }
+  .brand span { color: var(--green); }
+  .top .doc { text-align: right; font-size: 8.5pt; color: var(--muted); line-height: 1.35; }
+  .top .doc strong { display: block; color: var(--ink); font-size: 10pt; }
+
+  /* ---------- Headline ---------- */
+  .headline { font-family: var(--serif); font-size: 25pt; line-height: 1.12; letter-spacing: -0.015em; max-width: 6.6in; }
+  .facts {
+    display: flex;
+    margin-top: 0.14in;
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+  }
+  .facts div { flex: 1; padding: 0.09in 0.14in; border-left: 1px solid var(--line); }
+  .facts div:first-child { padding-left: 0; border-left: 0; }
+  .facts b { display: block; font-family: var(--serif); font-size: 15pt; line-height: 1.2; }
+  .facts small { font-size: 8.5pt; color: var(--muted); }
+
+  /* ---------- Comparison cards ---------- */
+  .cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.1in; }
+  .card {
+    border: 1.25pt solid var(--line);
+    border-radius: 0.08in;
+    padding: 0.12in 0.13in;
+    background: #fff;
+  }
+  .card .who { font-weight: 700; font-size: 10pt; }
+  .card .fee { font-family: var(--serif); font-size: 22pt; line-height: 1.15; color: var(--leak); margin-top: 0.04in; }
+  .card .why { font-size: 8.5pt; color: var(--muted); }
+  .card .keep { margin-top: 0.09in; padding-top: 0.07in; border-top: 1px solid var(--line); font-size: 8.5pt; color: var(--muted); }
+  .card .keep b { display: block; font-size: 15pt; color: var(--ink); line-height: 1.25; }
+
+  .card.direct { background: var(--green); border-color: var(--green); color: #fff; }
+  .card.direct .fee { color: #fff; }
+  .card.direct .why, .card.direct .keep { color: #d3efe4; }
+  .card.direct .keep { border-top-color: rgba(255, 255, 255, 0.35); }
+  .card.direct .keep b { color: #fff; }
+  .card.direct .who::after { content: "  Best margin"; font-weight: 400; font-size: 8pt; }
+
+  /* ---------- $40 order breakdown + recovery ---------- */
+  .breakdown { display: grid; grid-template-columns: 1.65fr 1fr; gap: 0.18in; align-items: stretch; }
+
+  .bar-block + .bar-block { margin-top: 0.12in; }
+  .bar-title { font-size: 9pt; font-weight: 600; margin-bottom: 0.04in; }
+  .bar { display: flex; height: 0.34in; border-radius: 0.05in; overflow: hidden; }
+  .bar .kept { background: var(--green); }
+  .bar .lost { background: var(--leak); }
+  .bar-notes { display: flex; justify-content: space-between; margin-top: 0.04in; font-size: 8.5pt; }
+  .bar-notes .k { color: var(--green-dk); font-weight: 700; }
+  .bar-notes .l { color: var(--leak); font-weight: 700; }
+
+  .recover {
+    background: var(--mist);
+    border-left: 4px solid var(--green);
+    border-radius: 0.06in;
+    padding: 0.13in 0.16in;
+  }
+  .recover .big { font-family: var(--serif); font-size: 26pt; line-height: 1.1; color: var(--green-dk); }
+  .recover p { font-size: 9pt; margin-top: 0.05in; }
+  .recover hr { border: 0; border-top: 1px solid var(--line); margin: 0.09in 0; }
+  .recover .yr { font-family: var(--serif); font-size: 15pt; color: var(--green-dk); }
+
+  /* ---------- QR section ---------- */
+  .qr {
+    flex: 1;                         /* soaks up any leftover height */
+    display: flex;
+    align-items: center;
+    gap: 0.28in;
+    background: var(--ink);
+    color: #fff;
+    border-radius: 0.1in;
+    padding: 0.18in 0.28in;
+  }
+  .qr .code {
+    flex: none;
+    width: 1.65in;
+    height: 1.65in;
+    background: #fff;
+    border-radius: 0.06in;
+    padding: 0.04in;
+  }
+  .qr .code img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    image-rendering: pixelated;      /* keep QR edges razor sharp */
+    image-rendering: crisp-edges;
+  }
+  .qr h3 { font-family: var(--serif); font-size: 17pt; line-height: 1.2; font-weight: 700; }
+  .qr p { font-size: 9.5pt; color: #c4d6ce; margin-top: 0.06in; max-width: 4in; }
+  .qr .url { margin-top: 0.09in; font-weight: 700; font-size: 10pt; word-break: break-all; }
+  .qr .contact { margin-top: 0.09in; font-size: 8.5pt; color: #9fb8ad; }
+
+  /* ---------- Footer ---------- */
+  .fine { font-size: 7.5pt; color: var(--muted); line-height: 1.35; }
+  .sample-tag { display: inline-block; margin-left: 0.08in; padding: 1px 7px; border: 1px solid var(--leak); color: var(--leak); border-radius: 99px; font-size: 7.5pt; font-weight: 700; }
+</style>
+</head>
+<body>
+<div class="page">
+
+  <!-- Header -->
+  <header class="top">
+    <div class="brand">Margin<span>Back</span></div>
+    <div class="doc">
+      <strong>Commission Leakage &amp; Savings Audit</strong>
+      Prepared for {{ r.name }}{% if r.is_sample %}<span class="sample-tag">Sample data</span>{% endif %}<br>
+      {{ r.address }} &nbsp;|&nbsp; {{ today }}
+    </div>
+  </header>
+
+  <!-- Headline + three key facts -->
+  <section>
+    <h1 class="headline">Delivery apps keep about {{ scenario.annual_leak | money0 }} a year from {{ r.name }}.</h1>
+    <div class="facts">
+      <div><b>{{ scenario.orders }}</b><small>delivery orders a month</small></div>
+      <div><b>{{ scenario.monthly_sales | money0 }}</b><small>sales through the apps</small></div>
+      <div><b>{{ scenario.monthly_leak | money0 }}</b><small>paid in commission each month</small></div>
+      <div><b>{{ order.blended_pct }}%</b><small>average commission</small></div>
+    </div>
+  </section>
+
+  <!-- Comparison cards -->
+  <section>
+    <h2>Where a {{ order.amount | money0 }} order ends up</h2>
+    <div class="cards">
+      {% for p in platforms %}
+      <div class="card">
+        <div class="who">{{ p.label }}</div>
+        <div class="fee">&minus;{{ p.fee | money }}</div>
+        <div class="why">{{ p.rate_pct }}% commission</div>
+        <div class="keep">You keep <b>{{ p.keep | money }}</b></div>
+      </div>
+      {% endfor %}
+      <div class="card direct">
+        <div class="who">Direct</div>
+        <div class="fee">&minus;{{ direct.fee | money }}</div>
+        <div class="why">{{ direct.fee_label }}</div>
+        <div class="keep">You keep <b>{{ direct.keep | money }}</b></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- $40 order breakdown + recovered margin -->
+  <section class="breakdown">
+    <div>
+      <h2>Same {{ order.amount | money0 }} order, two outcomes</h2>
+
+      <div class="bar-block">
+        <div class="bar-title">Through a delivery app ({{ order.blended_pct }}% average commission)</div>
+        <div class="bar">
+          <div class="kept" style="width: {{ 100 - order.app_fee_width }}%"></div>
+          <div class="lost" style="width: {{ order.app_fee_width }}%"></div>
+        </div>
+        <div class="bar-notes">
+          <span class="k">You keep {{ order.app_keep | money }}</span>
+          <span class="l">App takes {{ order.app_fee | money }}</span>
+        </div>
+      </div>
+
+      <div class="bar-block">
+        <div class="bar-title">Through your own direct link</div>
+        <div class="bar">
+          <div class="kept" style="width: {{ 100 - order.direct_fee_width }}%"></div>
+          <div class="lost" style="width: {{ order.direct_fee_width }}%"></div>
+        </div>
+        <div class="bar-notes">
+          <span class="k">You keep {{ order.direct_keep | money }}</span>
+          <span class="l">Card fee {{ order.direct_fee | money }}</span>
+        </div>
+      </div>
+    </div>
+
+    <aside class="recover">
+      <div class="big">+{{ order.recovered | money }}</div>
+      <p>back in your pocket every time a regular orders direct.</p>
+      <hr>
+      <p>Move {{ scenario.shift_pct }}% of your app orders ({{ scenario.shifted_orders }} a month) to direct:</p>
+      <p><span class="yr">{{ scenario.monthly_recovered | money0 }} a month</span><br>
+         <span class="yr">{{ scenario.annual_recovered | money0 }} a year</span></p>
+    </aside>
+  </section>
+
+  <!-- QR section -->
+  <section class="qr">
+    <div class="code"><img src="{{ qr_data_uri }}" alt="QR code for {{ r.name }} direct ordering link"></div>
+    <div>
+      <h3>Your regulars already love your food. Let them order direct.</h3>
+      <p>We print this QR code on a flyer that goes in every delivery bag. Scan it with your phone camera to see how your link works.</p>
+      <div class="url">{{ short_url }}</div>
+      <div class="contact">hello@marginback.ca &nbsp;|&nbsp; marginback.ca &nbsp;|&nbsp; Brantford, Ontario</div>
+    </div>
+  </section>
+
+  <!-- Fine print -->
+  <footer class="fine">
+    Estimates only. Commission rates assumed for this audit: Uber Eats {{ platforms[0].rate_pct }}%, DoorDash {{ platforms[1].rate_pct }}%, SkipTheDishes {{ platforms[2].rate_pct }}%. Your actual rates depend on your plan with each app. Direct orders assume card processing of 2.9% + $0.30. The yearly figure is the monthly figure multiplied by 12.
+  </footer>
+
+</div>
+</body>
+</html>

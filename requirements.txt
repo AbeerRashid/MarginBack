@@ -1,0 +1,7 @@
+fastapi
+uvicorn[standard]
+supabase
+jinja2
+qrcode[pil]
+python-dotenv
+apify-client
