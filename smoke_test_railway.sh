@@ -3,6 +3,7 @@ set -euo pipefail
 
 # ---------------------------------------------------------------------
 # MarginBack — Railway Smoke Test (Git Bash)
+# Location: MarginBack/smoke_test_railway.sh (project root)
 # Usage:
 #   BASE_URL="https://your-app.up.railway.app" \
 #   ADMIN_API_KEY="your-key" \
@@ -103,6 +104,17 @@ check_status "GET /admin/restaurants/$SLUG/rates" "200" "$CODE" "$BODY"
 grep -q '"monthly_uber_orders":60\|"monthly_uber_orders": 60' "$BODY" \
   || fail "GET /rates did not reflect updated monthly_uber_orders"
 pass "GET /rates persistence verified"
+
+# 5b. GET /admin/restaurants/{slug}/rates/history (verify append-only audit log)
+BODY="$TMP_DIR/rates_history.json"
+CODE=$(curl -sS -o "$BODY" -w "%{http_code}" \
+  -H "X-Admin-Key: $ADMIN_API_KEY" \
+  "$BASE_URL/admin/restaurants/$SLUG/rates/history?limit=5")
+check_status "GET /admin/restaurants/$SLUG/rates/history" "200" "$CODE" "$BODY"
+grep -q '"history":\s*\[[^]]' "$BODY" \
+  || fail "GET /rates/history returned an empty history list"
+pass "GET /rates/history entry verified"
+cat "$BODY"; echo ""
 
 # 6. POST /admin/restaurants/{slug}/sync-direct (free direct extractor)
 if [[ -n "$DIRECT_URL" ]]; then

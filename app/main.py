@@ -10,9 +10,10 @@ Routes:
   6. GET /admin/restaurants/{slug}/rates                  Read stored direct & platform rates.
   7. PUT /admin/restaurants/{slug}/rates                  Upsert direct & platform rates + history log.
   8. GET /admin/restaurants/{slug}/rates/history          Read append-only rate history log.
-  9. POST /admin/restaurants/{slug}/collect               Apify snapshot collector (admin only).
-  10. POST /admin/restaurants/{slug}/parse                Parse Uber Eats snapshot into DB rows.
-  11. POST /admin/restaurants/{slug}/sync-direct          Free direct-menu extractor + DB sync.
+  9. GET /admin/restaurants/{slug}/scans                  Read privacy-safe QR scan summary.
+  10. POST /admin/restaurants/{slug}/collect              Apify snapshot collector (admin only).
+  11. POST /admin/restaurants/{slug}/parse                Parse Uber Eats snapshot into DB rows.
+  12. POST /admin/restaurants/{slug}/sync-direct          Free direct-menu extractor + DB sync.
 """
 
 import base64
@@ -21,6 +22,9 @@ import io
 import os
 import re
 import secrets
+import threading
+import time
+from collections import Counter, defaultdict, deque
 from datetime import date
 from pathlib import Path
 from typing import Literal
@@ -55,6 +59,61 @@ app = FastAPI(
     redoc_url=None if IS_PROD else "/redoc",
     openapi_url=None if IS_PROD else "/openapi.json",
 )
+
+# ---------------------------------------------------------------------
+# Lightweight in-memory sliding-window rate limiter
+# (Per-instance; fine for a single Railway replica, no extra deps.)
+# ---------------------------------------------------------------------
+class RateLimiter:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._buckets: dict[str, deque[float]] = defaultdict(deque)
+
+    def check(self, key: str, limit: int, window_seconds: int) -> tuple[bool, int]:
+        now = time.monotonic()
+        cutoff = now - window_seconds
+        with self._lock:
+            bucket = self._buckets[key]
+            while bucket and bucket[0] <= cutoff:
+                bucket.popleft()
+            if len(bucket) >= limit:
+                retry_after = max(1, int(bucket[0] + window_seconds - now) + 1)
+                return False, retry_after
+            bucket.append(now)
+            return True, 0
+
+
+_rate_limiter = RateLimiter()
+
+
+def _client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+def rate_limit_redirect(request: Request):
+    ip = _client_ip(request)
+    allowed, retry_after = _rate_limiter.check(f"qr:{ip}", limit=120, window_seconds=60)
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many redirect requests",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+
+def rate_limit_admin(request: Request):
+    ip = _client_ip(request)
+    allowed, retry_after = _rate_limiter.check(f"admin:{ip}", limit=60, window_seconds=60)
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many admin requests",
+            headers={"Retry-After": str(retry_after)},
+        )
+
 
 # ---------------------------------------------------------------------
 # Supabase client
@@ -147,7 +206,11 @@ def log_scan(restaurant_id: str, user_agent: str, referer: str, ip: str):
 SLUG_PATTERN = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 
 
-@app.api_route("/r/{slug}", methods=["GET", "HEAD"])
+@app.api_route(
+    "/r/{slug}",
+    methods=["GET", "HEAD"],
+    dependencies=[Depends(rate_limit_redirect)],
+)
 def qr_redirect(slug: str, request: Request, background_tasks: BackgroundTasks):
     if len(slug) > 60 or not SLUG_PATTERN.match(slug):
         raise HTTPException(status_code=404)
@@ -171,10 +234,7 @@ def qr_redirect(slug: str, request: Request, background_tasks: BackgroundTasks):
 
     user_agent = request.headers.get("user-agent", "")
     if request.method == "GET" and not is_bot(user_agent):
-        forwarded = request.headers.get("x-forwarded-for", "")
-        ip = forwarded.split(",")[0].strip() or (
-            request.client.host if request.client else ""
-        )
+        ip = _client_ip(request)
         background_tasks.add_task(
             log_scan,
             restaurant["id"],
@@ -400,16 +460,83 @@ def live_audit(slug: str, request: Request):
 
 
 # ---------------------------------------------------------------------
-# Utility & rate routes
+# Utility, scan & rate routes (admin routes rate-limited + guarded)
 # ---------------------------------------------------------------------
 @app.get("/health")
 def health():
     return {"status": "ok"}
 
 
-@app.get("/admin/ping", dependencies=[Depends(require_admin)])
+@app.get(
+    "/admin/ping",
+    dependencies=[Depends(rate_limit_admin), Depends(require_admin)],
+)
 def admin_ping():
     return {"admin": True}
+
+
+@app.get(
+    "/admin/restaurants/{slug}/scans",
+    dependencies=[Depends(rate_limit_admin), Depends(require_admin)],
+)
+def admin_get_scans_summary(slug: str, limit: int = Query(default=20, ge=1, le=200)):
+    if len(slug) > 60 or not SLUG_PATTERN.match(slug):
+        raise HTTPException(status_code=404)
+
+    db = get_db()
+    rest_resp = (
+        db.table("restaurants")
+        .select("id, name, slug")
+        .eq("slug", slug)
+        .limit(1)
+        .execute()
+    )
+    if not rest_resp.data:
+        raise HTTPException(status_code=404, detail="restaurant not found")
+
+    restaurant = rest_resp.data[0]
+    scans_resp = (
+        db.table("qr_scans")
+        .select("id, ip_hash, referer, user_agent, created_at")
+        .eq("restaurant_id", restaurant["id"])
+        .order("created_at", desc=True)
+        .limit(1000)
+        .execute()
+    )
+    rows = scans_resp.data or []
+
+    unique_hashes = {r["ip_hash"] for r in rows if r.get("ip_hash")}
+    referer_counts = Counter(
+        (r.get("referer") or "direct").strip() or "direct" for r in rows
+    )
+    ua_counts = Counter(
+        (r.get("user_agent") or "unknown").strip()[:80] or "unknown" for r in rows
+    )
+
+    recent = [
+        {
+            "id": r.get("id"),
+            "created_at": r.get("created_at"),
+            "referer": r.get("referer") or "direct",
+            "ip_hash_prefix": (r.get("ip_hash") or "")[:10],
+        }
+        for r in rows[:limit]
+    ]
+
+    return {
+        "slug": restaurant["slug"],
+        "restaurant_name": restaurant["name"],
+        "total_scans": len(rows),
+        "unique_visitors": len(unique_hashes),
+        "sample_window": len(rows),
+        "top_referers": [
+            {"referer": k, "count": v} for k, v in referer_counts.most_common(10)
+        ],
+        "top_user_agents": [
+            {"user_agent": k, "count": v} for k, v in ua_counts.most_common(10)
+        ],
+        "recent_scans": recent,
+    }
 
 
 class RatesUpsertRequest(BaseModel):
@@ -426,7 +553,10 @@ class RatesUpsertRequest(BaseModel):
     notes: str | None = Field(default=None, max_length=500)
 
 
-@app.get("/admin/restaurants/{slug}/rates", dependencies=[Depends(require_admin)])
+@app.get(
+    "/admin/restaurants/{slug}/rates",
+    dependencies=[Depends(rate_limit_admin), Depends(require_admin)],
+)
 def admin_get_rates(slug: str):
     if len(slug) > 60 or not SLUG_PATTERN.match(slug):
         raise HTTPException(status_code=404)
@@ -438,7 +568,10 @@ def admin_get_rates(slug: str):
         raise HTTPException(status_code=404, detail="restaurant not found")
 
 
-@app.put("/admin/restaurants/{slug}/rates", dependencies=[Depends(require_admin)])
+@app.put(
+    "/admin/restaurants/{slug}/rates",
+    dependencies=[Depends(rate_limit_admin), Depends(require_admin)],
+)
 def admin_put_rates(slug: str, body: RatesUpsertRequest):
     if len(slug) > 60 or not SLUG_PATTERN.match(slug):
         raise HTTPException(status_code=404)
@@ -450,7 +583,10 @@ def admin_put_rates(slug: str, body: RatesUpsertRequest):
         raise HTTPException(status_code=404, detail="restaurant not found")
 
 
-@app.get("/admin/restaurants/{slug}/rates/history", dependencies=[Depends(require_admin)])
+@app.get(
+    "/admin/restaurants/{slug}/rates/history",
+    dependencies=[Depends(rate_limit_admin), Depends(require_admin)],
+)
 def admin_get_rates_history(slug: str, limit: int = Query(default=25, ge=1, le=200)):
     if len(slug) > 60 or not SLUG_PATTERN.match(slug):
         raise HTTPException(status_code=404)
@@ -488,7 +624,7 @@ def admin_get_rates_history(slug: str, limit: int = Query(default=25, ge=1, le=2
 
 
 # ---------------------------------------------------------------------
-# Data collection & sync routes (admin only)
+# Data collection & sync routes (admin only + rate-limited)
 # ---------------------------------------------------------------------
 class CollectRequest(BaseModel):
     source: str
@@ -496,7 +632,10 @@ class CollectRequest(BaseModel):
     force: bool = False
 
 
-@app.post("/admin/restaurants/{slug}/collect", dependencies=[Depends(require_admin)])
+@app.post(
+    "/admin/restaurants/{slug}/collect",
+    dependencies=[Depends(rate_limit_admin), Depends(require_admin)],
+)
 def admin_collect(slug: str, body: CollectRequest):
     if not is_safe_url(body.url) or not body.url.startswith("https://"):
         raise HTTPException(status_code=422, detail="url must be https")
@@ -510,7 +649,10 @@ def admin_collect(slug: str, body: CollectRequest):
         raise HTTPException(status_code=404, detail="restaurant not found")
 
 
-@app.post("/admin/restaurants/{slug}/parse", dependencies=[Depends(require_admin)])
+@app.post(
+    "/admin/restaurants/{slug}/parse",
+    dependencies=[Depends(rate_limit_admin), Depends(require_admin)],
+)
 def admin_parse(slug: str):
     from app.parse import save_uber_menu
 
@@ -527,7 +669,10 @@ class DirectSyncRequest(BaseModel):
     force: bool = False
 
 
-@app.post("/admin/restaurants/{slug}/sync-direct", dependencies=[Depends(require_admin)])
+@app.post(
+    "/admin/restaurants/{slug}/sync-direct",
+    dependencies=[Depends(rate_limit_admin), Depends(require_admin)],
+)
 def admin_sync_direct(slug: str, body: DirectSyncRequest):
     if not is_safe_url(body.url) or not body.url.startswith("https://"):
         raise HTTPException(status_code=422, detail="url must be https")
