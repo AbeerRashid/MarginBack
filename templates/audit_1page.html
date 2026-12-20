@@ -55,7 +55,7 @@
     background: #fff;
     display: flex;
     flex-direction: column;
-    gap: 0.17in;
+    gap: 0.16in;
     overflow: hidden;
   }
 
@@ -173,6 +173,7 @@
   /* ---------- Footer ---------- */
   .fine { font-size: 7.5pt; color: var(--muted); line-height: 1.35; }
   .sample-tag { display: inline-block; margin-left: 0.08in; padding: 1px 7px; border: 1px solid var(--leak); color: var(--leak); border-radius: 99px; font-size: 7.5pt; font-weight: 700; }
+  .source-tag { display: inline-block; margin-left: 0.06in; padding: 1px 7px; border: 1px solid var(--line); background: var(--mist); color: var(--green-dk); border-radius: 99px; font-size: 7.5pt; font-weight: 600; }
 </style>
 </head>
 <body>
@@ -183,8 +184,8 @@
     <div class="brand">Margin<span>Back</span></div>
     <div class="doc">
       <strong>Commission Leakage &amp; Savings Audit</strong>
-      Prepared for {{ r.name }}{% if r.is_sample %}<span class="sample-tag">Sample data</span>{% endif %}<br>
-      {{ r.address }} &nbsp;|&nbsp; {{ today }}
+      Prepared for {{ r.name }}{% if r.is_sample %}<span class="sample-tag">Sample data</span>{% endif %}{% if direct.rate_source is defined %}<span class="source-tag">{{ direct.rate_source | replace("_", " ") }}</span>{% endif %}<br>
+      {{ r.address or "Brantford, ON" }} &nbsp;|&nbsp; {{ today }}
     </div>
   </header>
 
@@ -214,13 +215,13 @@
       <div class="card direct">
         <div class="who">Direct</div>
         <div class="fee">&minus;{{ direct.fee | money }}</div>
-        <div class="why">{{ direct.fee_label }}</div>
+        <div class="why">{{ direct.fee_label or "2.90% + 30¢ card fee" }}</div>
         <div class="keep">You keep <b>{{ direct.keep | money }}</b></div>
       </div>
     </div>
   </section>
 
-  <!-- $40 order breakdown + recovered margin -->
+  <!-- Order breakdown + recovered margin -->
   <section class="breakdown">
     <div>
       <h2>Same {{ order.amount | money0 }} order, two outcomes</h2>
@@ -273,7 +274,15 @@
 
   <!-- Fine print -->
   <footer class="fine">
-    Estimates only. Commission rates assumed for this audit: Uber Eats {{ platforms[0].rate_pct }}%, DoorDash {{ platforms[1].rate_pct }}%, SkipTheDishes {{ platforms[2].rate_pct }}%. Your actual rates depend on your plan with each app. Direct orders assume card processing of 2.9% + $0.30. The yearly figure is the monthly figure multiplied by 12.
+    Estimates only. Commission rates assumed for this audit:
+    Uber Eats {{ platforms[0].rate_pct if platforms|length > 0 else 30 }}%,
+    DoorDash {{ platforms[1].rate_pct if platforms|length > 1 else 25 }}%,
+    SkipTheDishes {{ platforms[2].rate_pct if platforms|length > 2 else 25 }}%.
+    Direct rate source: {{ direct.rate_source or "estimated" }} ({{ direct.fee_label or "2.90% + 30¢ card fee" }}).
+    {% if menu_item_count is defined and menu_item_count > 0 %}
+      Direct menu catalog: {{ priced_direct_count or 0 }} of {{ menu_item_count }} active items priced.
+    {% endif %}
+    Your actual rates depend on your plan with each app. The yearly figure is the monthly figure multiplied by 12.
   </footer>
 
 </div>
