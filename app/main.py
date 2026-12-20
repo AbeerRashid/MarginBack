@@ -1,22 +1,17 @@
 """
-MarginBack — FastAPI starter (app/main.py)
+MarginBack — FastAPI app (app/main.py)
 
-What this file does today:
-  1. GET /r/{slug}                              Live QR redirect. Looks up the restaurant in Supabase,
-                                                  logs the scan (skipping link-preview bots), redirects.
-  2. GET /audit/{slug}                          DB-backed 1-page audit rendered from Supabase
-                                                  restaurants, menu_items, and platform_prices.
-  3. GET /preview/audit                           Local-only page that renders templates/audit_1page.html
-                                                  with sample Brantford data. No database needed.
-  4. GET /health                                  Simple "am I alive" check for Railway.
-  5. GET /admin/ping                              Example of an endpoint protected by ADMIN_API_KEY.
-  6. POST /admin/restaurants/{slug}/collect       Apify snapshot collector (admin only).
-  7. POST /admin/restaurants/{slug}/parse         Parse Uber Eats snapshot into menu_items + platform_prices.
-  8. POST /admin/restaurants/{slug}/sync-direct   Free direct-website menu extractor + Supabase sync.
-
-Run locally (from the project root, in Git Bash):
-    uvicorn app.main:app --reload
-Then open http://localhost:8000/preview/audit
+Routes:
+  1. GET /r/{slug}                              Live QR redirect + bot-filtered scan logging.
+  2. GET /audit/{slug}                          DB-backed 1-page audit using stored direct/app rates.
+  3. GET /preview/audit                           Local sample audit (disabled in production).
+  4. GET /health                                  Railway health check.
+  5. GET /admin/ping                              Admin auth check.
+  6. GET /admin/restaurants/{slug}/rates          Read stored direct & platform rates.
+  7. PUT /admin/restaurants/{slug}/rates          Upsert direct & platform rates + history log.
+  8. POST /admin/restaurants/{slug}/collect       Apify snapshot collector (admin only).
+  9. POST /admin/restaurants/{slug}/parse         Parse Uber Eats snapshot into DB rows.
+  10. POST /admin/restaurants/{slug}/sync-direct  Free direct-menu extractor + DB sync.
 """
 
 import base64
@@ -27,6 +22,7 @@ import re
 import secrets
 from datetime import date
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlparse
 
 import qrcode
@@ -34,26 +30,24 @@ from dotenv import load_dotenv
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from qrcode.constants import ERROR_CORRECT_Q
 
-load_dotenv()  # reads .env into environment variables
+load_dotenv()
 
 # ---------------------------------------------------------------------
 # Settings
 # ---------------------------------------------------------------------
-ENV = os.getenv("ENV", "development")          # set ENV=production on Railway
+ENV = os.getenv("ENV", "development")
 IS_PROD = ENV == "production"
 PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "https://marginback.ca").rstrip("/")
-SCAN_SALT = os.getenv("SCAN_SALT", "dev-only-change-me")  # used to hash IPs
+SCAN_SALT = os.getenv("SCAN_SALT", "dev-only-change-me")
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
-# Small helpers so the template can write {{ 12.5 | money }} -> $12.50
 templates.env.filters["money"] = lambda v: f"${v:,.2f}"
 templates.env.filters["money0"] = lambda v: f"${v:,.0f}"
 
-# In production we hide the auto-generated API docs completely.
 app = FastAPI(
     title="MarginBack",
     docs_url=None if IS_PROD else "/docs",
@@ -61,10 +55,8 @@ app = FastAPI(
     openapi_url=None if IS_PROD else "/openapi.json",
 )
 
-
 # ---------------------------------------------------------------------
-# Supabase client (created on first use, so the preview page works
-# even before you have set up Supabase)
+# Supabase client
 # ---------------------------------------------------------------------
 _db = None
 
@@ -73,21 +65,20 @@ def get_db():
     global _db
     if _db is None:
         url = os.getenv("SUPABASE_URL")
-        key = os.getenv("SUPABASE_SERVICE_ROLE_KEY")  # server-side only!
+        key = os.getenv("SUPABASE_SERVICE_ROLE_KEY")
         if not url or not key:
             raise HTTPException(status_code=503, detail="Database not configured")
-        from supabase import create_client  # imported here on purpose
+        from supabase import create_client
 
         _db = create_client(url, key)
     return _db
 
 
 # ---------------------------------------------------------------------
-# Admin guard: callers must send the header  X-Admin-Key: <ADMIN_API_KEY>
+# Admin guard
 # ---------------------------------------------------------------------
 def require_admin(x_admin_key: str = Header(default="")):
     expected = os.getenv("ADMIN_API_KEY", "")
-    # compare_digest avoids timing attacks; an unset key locks everything out
     if not expected or not secrets.compare_digest(
         x_admin_key.encode(), expected.encode()
     ):
@@ -95,15 +86,12 @@ def require_admin(x_admin_key: str = Header(default="")):
 
 
 # ---------------------------------------------------------------------
-# Bot filtering
-# Link previews (WhatsApp, iMessage, Slack...) fetch the URL when someone
-# pastes it, which would look like a scan. We skip logging those.
-# This is a best-effort filter: it catches the common bots, not every one.
+# Bot filtering & URL safety
 # ---------------------------------------------------------------------
 BOT_MARKERS = (
     "whatsapp",
-    "slack",                # Slackbot, Slack-ImgProxy
-    "facebookexternalhit",  # iMessage previews often identify this way
+    "slack",
+    "facebookexternalhit",
     "facebot",
     "twitterbot",
     "telegrambot",
@@ -113,7 +101,7 @@ BOT_MARKERS = (
     "applebot",
     "embedly",
     "preview",
-    "bot",                  # googlebot, bingbot, etc.
+    "bot",
     "crawler",
     "spider",
     "curl",
@@ -124,13 +112,12 @@ BOT_MARKERS = (
 
 def is_bot(user_agent: str) -> bool:
     ua = (user_agent or "").lower()
-    if not ua:  # real phone browsers always send a user agent
+    if not ua:
         return True
     return any(marker in ua for marker in BOT_MARKERS)
 
 
 def is_safe_url(url: str) -> bool:
-    """Only plain http(s) URLs with a host are allowed as redirect targets."""
     try:
         parts = urlparse(url or "")
     except ValueError:
@@ -139,7 +126,7 @@ def is_safe_url(url: str) -> bool:
 
 
 # ---------------------------------------------------------------------
-# Scan logging (runs AFTER the redirect is sent, so customers never wait)
+# Scan logging
 # ---------------------------------------------------------------------
 def log_scan(restaurant_id: str, user_agent: str, referer: str, ip: str):
     ip_hash = hashlib.sha256(f"{SCAN_SALT}:{ip}".encode()).hexdigest()
@@ -152,16 +139,13 @@ def log_scan(restaurant_id: str, user_agent: str, referer: str, ip: str):
                 "ip_hash": ip_hash,
             }
         ).execute()
-    except Exception as exc:  # logging must never break the customer's redirect
+    except Exception as exc:
         print(f"[qr_scans] insert failed: {exc}")
 
 
 SLUG_PATTERN = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 
 
-# NOTE: plain `def` (not `async def`) on purpose. The Supabase client is
-# synchronous, and FastAPI runs plain `def` routes in a thread pool, so one
-# slow database call can't freeze the whole server.
 @app.api_route("/r/{slug}", methods=["GET", "HEAD"])
 def qr_redirect(slug: str, request: Request, background_tasks: BackgroundTasks):
     if len(slug) > 60 or not SLUG_PATTERN.match(slug):
@@ -181,13 +165,12 @@ def qr_redirect(slug: str, request: Request, background_tasks: BackgroundTasks):
 
     restaurant = result.data[0]
     target = restaurant["direct_url"]
-    if not is_safe_url(target):  # second lock, on top of the database check
+    if not is_safe_url(target):
         raise HTTPException(status_code=404)
 
     user_agent = request.headers.get("user-agent", "")
-    # HEAD requests are probes, not scans; bots are filtered out
     if request.method == "GET" and not is_bot(user_agent):
-        forwarded = request.headers.get("x-forwarded-for", "")  # Railway proxy
+        forwarded = request.headers.get("x-forwarded-for", "")
         ip = forwarded.split(",")[0].strip() or (
             request.client.host if request.client else ""
         )
@@ -199,23 +182,21 @@ def qr_redirect(slug: str, request: Request, background_tasks: BackgroundTasks):
             ip,
         )
 
-    # 302 (not 301) so browsers never cache it: every scan hits us and
-    # we can change or pause the destination at any time.
     return RedirectResponse(target, status_code=302)
 
 
 # ---------------------------------------------------------------------
-# QR code -> PNG data URI (embedded straight into the HTML, no file needed)
+# QR code -> PNG data URI
 # ---------------------------------------------------------------------
 def make_qr_data_uri(url: str) -> str:
     qr = qrcode.QRCode(
-        error_correction=ERROR_CORRECT_Q,  # still scans if slightly smudged
-        box_size=12,                        # high pixel count = sharp in print
-        border=4,                           # the "quiet zone" scanners require
+        error_correction=ERROR_CORRECT_Q,
+        box_size=12,
+        border=4,
     )
     qr.add_data(url)
     qr.make(fit=True)
-    img = qr.make_image(fill_color="#14232b", back_color="white")  # uses Pillow
+    img = qr.make_image(fill_color="#14232b", back_color="white")
     buffer = io.BytesIO()
     img.save(buffer, format="PNG")
     return "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode()
@@ -224,19 +205,21 @@ def make_qr_data_uri(url: str) -> str:
 # ---------------------------------------------------------------------
 # Audit math
 # ---------------------------------------------------------------------
-# ASSUMED commission rates for the sample. Real rates depend on each
-# restaurant's plan, so later these will be editable per restaurant.
 PLATFORMS = {
     "uber_eats": ("Uber Eats", 0.30),
     "doordash": ("DoorDash", 0.25),
     "skip": ("SkipTheDishes", 0.25),
 }
-CARD_PCT = 0.029    # card processing on a direct order: 2.9%
-CARD_FLAT = 0.30    # plus 30 cents
+CARD_PCT = 0.029
+CARD_FLAT = 0.30
 
 
-def processing_fee(amount: float) -> float:
-    return round(amount * CARD_PCT + CARD_FLAT, 2)
+def processing_fee(
+    amount: float,
+    card_pct: float = CARD_PCT,
+    card_flat: float = CARD_FLAT,
+) -> float:
+    return round(amount * card_pct + card_flat, 2)
 
 
 def build_audit_context(
@@ -244,18 +227,31 @@ def build_audit_context(
     monthly_orders: dict,
     avg_order: float = 40.0,
     shift_pct: float = 0.30,
+    platform_rates: dict[str, float] | None = None,
+    direct_pct: float = CARD_PCT,
+    direct_flat: float = CARD_FLAT,
+    rate_source: str = "estimated",
 ) -> dict:
-    """Turn a few inputs into every number the audit template shows."""
+    effective_rates = {
+        key: (
+            platform_rates[key]
+            if platform_rates and platform_rates.get(key) is not None
+            else default_rate
+        )
+        for key, (_, default_rate) in PLATFORMS.items()
+    }
+
     platforms = []
     total_orders = 0
     total_commission = 0.0
-    for key, (label, rate) in PLATFORMS.items():
-        orders = monthly_orders.get(key, 0)
+    for key, (label, _) in PLATFORMS.items():
+        rate = float(effective_rates[key])
+        orders = int(monthly_orders.get(key, 0))
         fee = round(avg_order * rate, 2)
         platforms.append(
             {
                 "label": label,
-                "rate_pct": round(rate * 100),
+                "rate_pct": round(rate * 100, 1),
                 "orders": orders,
                 "fee": fee,
                 "keep": round(avg_order - fee, 2),
@@ -267,9 +263,8 @@ def build_audit_context(
     monthly_sales = total_orders * avg_order
     blended_rate = total_commission / monthly_sales if monthly_sales else 0.0
 
-    # The $40 order breakdown uses the blended (average) commission
     app_fee = round(avg_order * blended_rate, 2)
-    direct_fee = processing_fee(avg_order)
+    direct_fee = processing_fee(avg_order, card_pct=direct_pct, card_flat=direct_flat)
     recovered = round(app_fee - direct_fee, 2)
 
     shifted_orders = round(total_orders * shift_pct)
@@ -282,17 +277,18 @@ def build_audit_context(
         "direct": {
             "fee": direct_fee,
             "keep": round(avg_order - direct_fee, 2),
-            "fee_label": "2.9% + 30¢ card fee",
+            "fee_label": f"{direct_pct * 100:.2f}% + {round(direct_flat * 100)}¢ card fee",
+            "rate_source": rate_source,
         },
         "order": {
             "amount": avg_order,
-            "blended_pct": round(blended_rate * 100),
+            "blended_pct": round(blended_rate * 100, 1),
             "app_fee": app_fee,
             "app_keep": round(avg_order - app_fee, 2),
-            "app_fee_width": round(app_fee / avg_order * 100, 1),
+            "app_fee_width": round(app_fee / avg_order * 100, 1) if avg_order else 0.0,
             "direct_fee": direct_fee,
             "direct_keep": round(avg_order - direct_fee, 2),
-            "direct_fee_width": round(direct_fee / avg_order * 100, 1),
+            "direct_fee_width": round(direct_fee / avg_order * 100, 1) if avg_order else 0.0,
             "recovered": recovered,
         },
         "scenario": {
@@ -311,7 +307,6 @@ def build_audit_context(
     }
 
 
-# Fictional sample restaurant so we can judge the design before Apify exists
 SAMPLE_RESTAURANT = {
     "name": "The Willow Table",
     "slug": "willow-table",
@@ -323,7 +318,7 @@ SAMPLE_MONTHLY_ORDERS = {"uber_eats": 60, "doordash": 50, "skip": 40}
 
 @app.get("/preview/audit", response_class=HTMLResponse)
 def preview_audit(request: Request):
-    if IS_PROD:  # local design tool only
+    if IS_PROD:
         raise HTTPException(status_code=404)
     context = build_audit_context(SAMPLE_RESTAURANT, SAMPLE_MONTHLY_ORDERS)
     return templates.TemplateResponse(request, "audit_1page.html", context)
@@ -349,6 +344,10 @@ def live_audit(slug: str, request: Request):
     restaurant = rest_resp.data[0]
     restaurant["is_sample"] = False
 
+    from app.rates import get_restaurant_rates
+
+    rates = get_restaurant_rates(db, slug)
+
     items_resp = (
         db.table("menu_items")
         .select("id, name, category, direct_price, is_available")
@@ -358,52 +357,49 @@ def live_audit(slug: str, request: Request):
     )
     menu_items = items_resp.data or []
 
-    item_ids = [row["id"] for row in menu_items if row.get("id")]
-    prices_by_item: dict[str, dict[str, float]] = {}
-    if item_ids:
-        prices_resp = (
-            db.table("platform_prices")
-            .select("menu_item_id, platform, price")
-            .in_("menu_item_id", item_ids)
-            .execute()
-        )
-        for p in prices_resp.data or []:
-            prices_by_item.setdefault(p["menu_item_id"], {})[p["platform"]] = float(p["price"])
-
     direct_prices = [
         float(r["direct_price"])
         for r in menu_items
         if r.get("direct_price") is not None
     ]
-    spreads: list[float] = []
-    for row in menu_items:
-        d_price = row.get("direct_price")
-        if d_price is None:
-            continue
-        p_map = prices_by_item.get(row["id"], {})
-        for app_key in ("uber_eats", "doordash", "skip"):
-            if app_key in p_map:
-                spreads.append(round(p_map[app_key] - float(d_price), 2))
+    avg_order = (
+        round(sum(direct_prices) / len(direct_prices), 2)
+        if direct_prices
+        else float(rates["avg_order_cad"])
+    )
 
-    avg_order = round(sum(direct_prices) / len(direct_prices), 2) if direct_prices else 40.0
+    monthly_orders = {
+        "uber_eats": int(rates.get("monthly_uber_orders") or 0),
+        "doordash": int(rates.get("monthly_dd_orders") or 0),
+        "skip": int(rates.get("monthly_skip_orders") or 0),
+    }
+    if sum(monthly_orders.values()) == 0:
+        monthly_orders = dict(SAMPLE_MONTHLY_ORDERS)
 
-    # Fallback to SAMPLE_MONTHLY_ORDERS until per-restaurant volume rows exist
-    monthly_orders = dict(SAMPLE_MONTHLY_ORDERS)
+    platform_rates = {
+        "uber_eats": rates.get("uber_eats_pct"),
+        "doordash": rates.get("doordash_pct"),
+        "skip": rates.get("skip_pct"),
+    }
+
     context = build_audit_context(
         restaurant=restaurant,
         monthly_orders=monthly_orders,
         avg_order=avg_order,
+        platform_rates=platform_rates,
+        direct_pct=float(rates["direct_pct"]),
+        direct_flat=float(rates["direct_flat_cad"]),
+        rate_source=rates.get("rate_source", "estimated"),
     )
     context["menu_item_count"] = len(menu_items)
     context["priced_direct_count"] = len(direct_prices)
-    context["avg_menu_markup"] = round(sum(spreads) / len(spreads), 2) if spreads else None
     context["menu_items"] = menu_items[:25]
 
     return templates.TemplateResponse(request, "audit_1page.html", context)
 
 
 # ---------------------------------------------------------------------
-# Utility routes
+# Utility & rate routes
 # ---------------------------------------------------------------------
 @app.get("/health")
 def health():
@@ -415,25 +411,58 @@ def admin_ping():
     return {"admin": True}
 
 
+class RatesUpsertRequest(BaseModel):
+    direct_pct: float = Field(default=0.029, ge=0.0, le=0.50)
+    direct_flat_cad: float = Field(default=0.30, ge=0.0, le=10.00)
+    uber_eats_pct: float | None = Field(default=0.30, ge=0.0, le=0.60)
+    doordash_pct: float | None = Field(default=0.25, ge=0.0, le=0.60)
+    skip_pct: float | None = Field(default=0.25, ge=0.0, le=0.60)
+    avg_order_cad: float = Field(default=40.0, gt=0.0, le=1000.0)
+    monthly_uber_orders: int = Field(default=0, ge=0)
+    monthly_dd_orders: int = Field(default=0, ge=0)
+    monthly_skip_orders: int = Field(default=0, ge=0)
+    rate_source: Literal["estimated", "owner_submitted", "invoice_verified"] = "owner_submitted"
+    notes: str | None = Field(default=None, max_length=500)
+
+
+@app.get("/admin/restaurants/{slug}/rates", dependencies=[Depends(require_admin)])
+def admin_get_rates(slug: str):
+    if len(slug) > 60 or not SLUG_PATTERN.match(slug):
+        raise HTTPException(status_code=404)
+    from app.rates import get_restaurant_rates
+
+    try:
+        return get_restaurant_rates(get_db(), slug)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="restaurant not found")
+
+
+@app.put("/admin/restaurants/{slug}/rates", dependencies=[Depends(require_admin)])
+def admin_put_rates(slug: str, body: RatesUpsertRequest):
+    if len(slug) > 60 or not SLUG_PATTERN.match(slug):
+        raise HTTPException(status_code=404)
+    from app.rates import upsert_restaurant_rates
+
+    try:
+        return upsert_restaurant_rates(get_db(), slug, body.model_dump())
+    except LookupError:
+        raise HTTPException(status_code=404, detail="restaurant not found")
+
+
 # ---------------------------------------------------------------------
-# Data collection (admin only, because it spends Apify money)
-# Example call (Git Bash):
-#   curl -X POST localhost:8000/admin/restaurants/willow-table/collect \
-#     -H "X-Admin-Key: YOUR_ADMIN_API_KEY" -H "Content-Type: application/json" \
-#     -d '{"source":"uber_eats","url":"https://www.ubereats.com/store/..."}'
+# Data collection & sync routes (admin only)
 # ---------------------------------------------------------------------
 class CollectRequest(BaseModel):
-    source: str              # "uber_eats" for now
-    url: str                 # the restaurant's page on that app
-    force: bool = False      # True = skip the cache and re-scrape
+    source: str
+    url: str
+    force: bool = False
 
 
 @app.post("/admin/restaurants/{slug}/collect", dependencies=[Depends(require_admin)])
 def admin_collect(slug: str, body: CollectRequest):
-    # Only plain https links, and only sources we have an actor for
     if not is_safe_url(body.url) or not body.url.startswith("https://"):
         raise HTTPException(status_code=422, detail="url must be https")
-    from app.collect import DEFAULT_ACTORS, collect_snapshot  # lazy import
+    from app.collect import DEFAULT_ACTORS, collect_snapshot
 
     if body.source not in DEFAULT_ACTORS:
         raise HTTPException(status_code=422, detail="unsupported source")
@@ -443,10 +472,9 @@ def admin_collect(slug: str, body: CollectRequest):
         raise HTTPException(status_code=404, detail="restaurant not found")
 
 
-# Turns the saved raw snapshot into menu_items + platform_prices rows (free: no Apify call)
 @app.post("/admin/restaurants/{slug}/parse", dependencies=[Depends(require_admin)])
 def admin_parse(slug: str):
-    from app.parse import save_uber_menu  # lazy import
+    from app.parse import save_uber_menu
 
     try:
         return save_uber_menu(get_db(), slug)
@@ -456,17 +484,16 @@ def admin_parse(slug: str):
         raise HTTPException(status_code=422, detail=str(exc))
 
 
-# Free direct-website menu pull + snapshot cache + menu_items.direct_price upsert
 class DirectSyncRequest(BaseModel):
-    url: str                 # restaurant's own website / direct ordering URL
-    force: bool = False      # True = re-sync even if HTML hash matches
+    url: str
+    force: bool = False
 
 
 @app.post("/admin/restaurants/{slug}/sync-direct", dependencies=[Depends(require_admin)])
 def admin_sync_direct(slug: str, body: DirectSyncRequest):
     if not is_safe_url(body.url) or not body.url.startswith("https://"):
         raise HTTPException(status_code=422, detail="url must be https")
-    from app.direct_sync import sync_direct_menu  # lazy import
+    from app.direct_sync import sync_direct_menu
 
     try:
         return sync_direct_menu(get_db(), slug, body.url, force=body.force)
