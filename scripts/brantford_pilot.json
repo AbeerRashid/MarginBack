@@ -1,0 +1,191 @@
+cat <<'EOF' > scripts/brantford_pilot.json
+[
+  {
+    "slug": "willow-table",
+    "direct_url": "https://TODO_REPLACE_WILLOW_TABLE_DIRECT_ORDER",
+    "rates": {
+      "direct_pct": 0.029,
+      "direct_flat_cad": 0.30,
+      "uber_eats_pct": 0.30,
+      "doordash_pct": 0.25,
+      "skip_pct": 0.25,
+      "avg_order_cad": 40.0,
+      "monthly_uber_orders": 60,
+      "monthly_dd_orders": 50,
+      "monthly_skip_orders": 40,
+      "rate_source": "estimated",
+      "notes": "Brantford pilot baseline"
+    }
+  },
+  {
+    "slug": "sociable-kitchen-tavern",
+    "direct_url": "https://sociabletavern.ca/",
+    "rates": {
+      "direct_pct": 0.029,
+      "direct_flat_cad": 0.30,
+      "uber_eats_pct": 0.30,
+      "doordash_pct": 0.25,
+      "skip_pct": 0.25,
+      "avg_order_cad": 40.0,
+      "monthly_uber_orders": 60,
+      "monthly_dd_orders": 50,
+      "monthly_skip_orders": 40,
+      "rate_source": "estimated",
+      "notes": "Brantford pilot baseline"
+    }
+  },
+  {
+    "slug": "brandis-brantford",
+    "direct_url": "https://brandis.ca/menu",
+    "rates": {
+      "direct_pct": 0.029,
+      "direct_flat_cad": 0.30,
+      "uber_eats_pct": 0.30,
+      "doordash_pct": 0.25,
+      "skip_pct": 0.25,
+      "avg_order_cad": 40.0,
+      "monthly_uber_orders": 60,
+      "monthly_dd_orders": 50,
+      "monthly_skip_orders": 40,
+      "rate_source": "estimated",
+      "notes": "Brantford pilot baseline"
+    }
+  },
+  {
+    "slug": "symposium-brantford",
+    "direct_url": "https://symposiumcafe.com/locations/brantford-restaurants",
+    "rates": {
+      "direct_pct": 0.029,
+      "direct_flat_cad": 0.30,
+      "uber_eats_pct": 0.30,
+      "doordash_pct": 0.25,
+      "skip_pct": 0.25,
+      "avg_order_cad": 40.0,
+      "monthly_uber_orders": 60,
+      "monthly_dd_orders": 50,
+      "monthly_skip_orders": 40,
+      "rate_source": "estimated",
+      "notes": "Brantford pilot baseline"
+    }
+  },
+  {
+    "slug": "hudson-public",
+    "direct_url": "https://hudsonpublic.ca/",
+    "rates": {
+      "direct_pct": 0.029,
+      "direct_flat_cad": 0.30,
+      "uber_eats_pct": 0.30,
+      "doordash_pct": 0.25,
+      "skip_pct": 0.25,
+      "avg_order_cad": 40.0,
+      "monthly_uber_orders": 60,
+      "monthly_dd_orders": 50,
+      "monthly_skip_orders": 40,
+      "rate_source": "estimated",
+      "notes": "Brantford pilot baseline"
+    }
+  },
+  {
+    "slug": "marias-original-pizza",
+    "direct_url": "https://mariasoriginalpizza.ca/",
+    "rates": {
+      "direct_pct": 0.029,
+      "direct_flat_cad": 0.30,
+      "uber_eats_pct": 0.30,
+      "doordash_pct": 0.25,
+      "skip_pct": 0.25,
+      "avg_order_cad": 40.0,
+      "monthly_uber_orders": 60,
+      "monthly_dd_orders": 50,
+      "monthly_skip_orders": 40,
+      "rate_source": "estimated",
+      "notes": "Brantford pilot baseline"
+    }
+  },
+  {
+    "slug": "mercasa-little-italy",
+    "direct_url": "https://www.mercasa.ca/",
+    "rates": {
+      "direct_pct": 0.029,
+      "direct_flat_cad": 0.30,
+      "uber_eats_pct": 0.30,
+      "doordash_pct": 0.25,
+      "skip_pct": 0.25,
+      "avg_order_cad": 40.0,
+      "monthly_uber_orders": 60,
+      "monthly_dd_orders": 50,
+      "monthly_skip_orders": 40,
+      "rate_source": "estimated",
+      "notes": "Brantford pilot baseline"
+    }
+  },
+  {
+    "slug": "nine-north",
+    "direct_url": "https://www.ninenorth.ca/",
+    "rates": {
+      "direct_pct": 0.029,
+      "direct_flat_cad": 0.30,
+      "uber_eats_pct": 0.30,
+      "doordash_pct": 0.25,
+      "skip_pct": 0.25,
+      "avg_order_cad": 40.0,
+      "monthly_uber_orders": 60,
+      "monthly_dd_orders": 50,
+      "monthly_skip_orders": 40,
+      "rate_source": "estimated",
+      "notes": "Brantford pilot baseline"
+    }
+  },
+  {
+    "slug": "altitude-coffee-roasters",
+    "direct_url": "https://www.altitudecoffee.ca/",
+    "rates": {
+      "direct_pct": 0.029,
+      "direct_flat_cad": 0.30,
+      "uber_eats_pct": 0.30,
+      "doordash_pct": 0.25,
+      "skip_pct": 0.25,
+      "avg_order_cad": 40.0,
+      "monthly_uber_orders": 60,
+      "monthly_dd_orders": 50,
+      "monthly_skip_orders": 40,
+      "rate_source": "estimated",
+      "notes": "Brantford pilot baseline"
+    }
+  },
+  {
+    "slug": "dairee-delite",
+    "direct_url": "https://daireedelite.ca/",
+    "rates": {
+      "direct_pct": 0.029,
+      "direct_flat_cad": 0.30,
+      "uber_eats_pct": 0.30,
+      "doordash_pct": 0.25,
+      "skip_pct": 0.25,
+      "avg_order_cad": 40.0,
+      "monthly_uber_orders": 60,
+      "monthly_dd_orders": 50,
+      "monthly_skip_orders": 40,
+      "rate_source": "estimated",
+      "notes": "Brantford pilot baseline"
+    }
+  },
+  {
+    "slug": "d-spot-desserts-brantford",
+    "direct_url": "https://dspotdessert.com/location/brantford/",
+    "rates": {
+      "direct_pct": 0.029,
+      "direct_flat_cad": 0.30,
+      "uber_eats_pct": 0.30,
+      "doordash_pct": 0.25,
+      "skip_pct": 0.25,
+      "avg_order_cad": 40.0,
+      "monthly_uber_orders": 60,
+      "monthly_dd_orders": 50,
+      "monthly_skip_orders": 40,
+      "rate_source": "estimated",
+      "notes": "Brantford pilot baseline"
+    }
+  }
+]
+EOF
