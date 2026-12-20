@@ -2,16 +2,17 @@
 MarginBack — FastAPI app (app/main.py)
 
 Routes:
-  1. GET /r/{slug}                              Live QR redirect + bot-filtered scan logging.
-  2. GET /audit/{slug}                          DB-backed 1-page audit using stored direct/app rates.
-  3. GET /preview/audit                           Local sample audit (disabled in production).
-  4. GET /health                                  Railway health check.
-  5. GET /admin/ping                              Admin auth check.
-  6. GET /admin/restaurants/{slug}/rates          Read stored direct & platform rates.
-  7. PUT /admin/restaurants/{slug}/rates          Upsert direct & platform rates + history log.
-  8. POST /admin/restaurants/{slug}/collect       Apify snapshot collector (admin only).
-  9. POST /admin/restaurants/{slug}/parse         Parse Uber Eats snapshot into DB rows.
-  10. POST /admin/restaurants/{slug}/sync-direct  Free direct-menu extractor + DB sync.
+  1. GET /r/{slug}                                      Live QR redirect + bot-filtered scan logging.
+  2. GET /audit/{slug}                                  DB-backed 1-page audit using stored direct/app rates.
+  3. GET /preview/audit                                   Local sample audit (disabled in production).
+  4. GET /health                                          Railway health check.
+  5. GET /admin/ping                                      Admin auth check.
+  6. GET /admin/restaurants/{slug}/rates                  Read stored direct & platform rates.
+  7. PUT /admin/restaurants/{slug}/rates                  Upsert direct & platform rates + history log.
+  8. GET /admin/restaurants/{slug}/rates/history          Read append-only rate history log.
+  9. POST /admin/restaurants/{slug}/collect               Apify snapshot collector (admin only).
+  10. POST /admin/restaurants/{slug}/parse                Parse Uber Eats snapshot into DB rows.
+  11. POST /admin/restaurants/{slug}/sync-direct          Free direct-menu extractor + DB sync.
 """
 
 import base64
@@ -27,7 +28,7 @@ from urllib.parse import urlparse
 
 import qrcode
 from dotenv import load_dotenv
-from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
@@ -447,6 +448,43 @@ def admin_put_rates(slug: str, body: RatesUpsertRequest):
         return upsert_restaurant_rates(get_db(), slug, body.model_dump())
     except LookupError:
         raise HTTPException(status_code=404, detail="restaurant not found")
+
+
+@app.get("/admin/restaurants/{slug}/rates/history", dependencies=[Depends(require_admin)])
+def admin_get_rates_history(slug: str, limit: int = Query(default=25, ge=1, le=200)):
+    if len(slug) > 60 or not SLUG_PATTERN.match(slug):
+        raise HTTPException(status_code=404)
+
+    db = get_db()
+    rest_resp = (
+        db.table("restaurants")
+        .select("id")
+        .eq("slug", slug)
+        .limit(1)
+        .execute()
+    )
+    if not rest_resp.data:
+        raise HTTPException(status_code=404, detail="restaurant not found")
+
+    restaurant_id = rest_resp.data[0]["id"]
+    hist_resp = (
+        db.table("restaurant_rate_history")
+        .select(
+            "id, restaurant_id, direct_pct, direct_flat_cad, "
+            "uber_eats_pct, doordash_pct, skip_pct, rate_source, recorded_at"
+        )
+        .eq("restaurant_id", restaurant_id)
+        .order("recorded_at", desc=True)
+        .limit(limit)
+        .execute()
+    )
+    history = hist_resp.data or []
+    return {
+        "slug": slug,
+        "restaurant_id": restaurant_id,
+        "count": len(history),
+        "history": history,
+    }
 
 
 # ---------------------------------------------------------------------

@@ -1,68 +1,113 @@
--- =====================================================================
--- MarginBack — Direct & platform rate storage (supabase/rates_migration.sql)
--- Run in Supabase Dashboard -> SQL Editor after supabase/schema.sql.
--- Safe to re-run: preserves existing RLS/privilege locks.
--- =====================================================================
+"""
+MarginBack — direct & platform rate storage (app/rates.py)
 
-create table if not exists public.restaurant_rates (
-  id                  uuid primary key default gen_random_uuid(),
-  restaurant_id       uuid not null references public.restaurants(id) on delete cascade,
+Loads, validates, and upserts per-restaurant direct processing fees and
+delivery-app commission rates in Supabase, recording an immutable history
+entry on every update.
+"""
 
-  -- Direct checkout processing fees (defaults match Canada standard online card)
-  direct_pct          numeric(6,4) not null default 0.0290
-                        check (direct_pct >= 0 and direct_pct <= 0.50),
-  direct_flat_cad     numeric(6,2) not null default 0.30
-                        check (direct_flat_cad >= 0 and direct_flat_cad <= 10.00),
+from __future__ import annotations
 
-  -- Commission rates by delivery app (nullable = fall back to audit default)
-  uber_eats_pct       numeric(6,4) check (uber_eats_pct is null or (uber_eats_pct >= 0 and uber_eats_pct <= 0.60)),
-  doordash_pct        numeric(6,4) check (doordash_pct is null or (doordash_pct >= 0 and doordash_pct <= 0.60)),
-  skip_pct            numeric(6,4) check (skip_pct is null or (skip_pct >= 0 and skip_pct <= 0.60)),
+from typing import Any
 
-  -- Optional baseline order volume used by /audit/{slug} when available
-  avg_order_cad       numeric(8,2) not null default 40.00
-                        check (avg_order_cad > 0 and avg_order_cad <= 1000.00),
-  monthly_uber_orders integer not null default 0 check (monthly_uber_orders >= 0),
-  monthly_dd_orders   integer not null default 0 check (monthly_dd_orders >= 0),
-  monthly_skip_orders integer not null default 0 check (monthly_skip_orders >= 0),
+DEFAULT_DIRECT_PCT = 0.029
+DEFAULT_DIRECT_FLAT_CAD = 0.30
+DEFAULT_AVG_ORDER_CAD = 40.0
 
-  -- Provenance: 'estimated' | 'owner_submitted' | 'invoice_verified'
-  rate_source         text not null default 'estimated'
-                        check (rate_source in ('estimated', 'owner_submitted', 'invoice_verified')),
-  notes               text,
+DEFAULT_PLATFORM_RATES = {
+    "uber_eats": 0.30,
+    "doordash": 0.25,
+    "skip": 0.25,
+}
 
-  created_at          timestamptz not null default now(),
-  updated_at          timestamptz not null default now(),
 
-  unique (restaurant_id)
-);
+def _get_restaurant_id(db, slug: str) -> str:
+    resp = (
+        db.table("restaurants")
+        .select("id")
+        .eq("slug", slug)
+        .limit(1)
+        .execute()
+    )
+    if not resp.data:
+        raise LookupError(f"No restaurant with slug '{slug}'")
+    return resp.data[0]["id"]
 
-drop trigger if exists trg_restaurant_rates_updated_at on public.restaurant_rates;
-create trigger trg_restaurant_rates_updated_at
-  before update on public.restaurant_rates
-  for each row execute function public.set_updated_at();
 
-create index if not exists idx_restaurant_rates_restaurant
-  on public.restaurant_rates (restaurant_id);
+def get_restaurant_rates(db, slug: str) -> dict[str, Any]:
+    restaurant_id = _get_restaurant_id(db, slug)
+    resp = (
+        db.table("restaurant_rates")
+        .select(
+            "restaurant_id, direct_pct, direct_flat_cad, "
+            "uber_eats_pct, doordash_pct, skip_pct, "
+            "avg_order_cad, monthly_uber_orders, monthly_dd_orders, monthly_skip_orders, "
+            "rate_source, notes, updated_at"
+        )
+        .eq("restaurant_id", restaurant_id)
+        .limit(1)
+        .execute()
+    )
+    if resp.data:
+        row = dict(resp.data[0])
+        row["is_default"] = False
+        return row
 
--- Append-only history log so rate changes are auditable over time
-create table if not exists public.restaurant_rate_history (
-  id                  bigint generated always as identity primary key,
-  restaurant_id       uuid not null references public.restaurants(id) on delete cascade,
-  direct_pct          numeric(6,4) not null,
-  direct_flat_cad     numeric(6,2) not null,
-  uber_eats_pct       numeric(6,4),
-  doordash_pct        numeric(6,4),
-  skip_pct            numeric(6,4),
-  rate_source         text not null,
-  recorded_at         timestamptz not null default now()
-);
+    return {
+        "restaurant_id": restaurant_id,
+        "direct_pct": DEFAULT_DIRECT_PCT,
+        "direct_flat_cad": DEFAULT_DIRECT_FLAT_CAD,
+        "uber_eats_pct": DEFAULT_PLATFORM_RATES["uber_eats"],
+        "doordash_pct": DEFAULT_PLATFORM_RATES["doordash"],
+        "skip_pct": DEFAULT_PLATFORM_RATES["skip"],
+        "avg_order_cad": DEFAULT_AVG_ORDER_CAD,
+        "monthly_uber_orders": 0,
+        "monthly_dd_orders": 0,
+        "monthly_skip_orders": 0,
+        "rate_source": "estimated",
+        "notes": None,
+        "updated_at": None,
+        "is_default": True,
+    }
 
-create index if not exists idx_rate_history_restaurant_time
-  on public.restaurant_rate_history (restaurant_id, recorded_at desc);
 
-alter table public.restaurant_rates         enable row level security;
-alter table public.restaurant_rate_history enable row level security;
+def upsert_restaurant_rates(db, slug: str, payload: dict[str, Any]) -> dict[str, Any]:
+    restaurant_id = _get_restaurant_id(db, slug)
 
-revoke all on public.restaurant_rates         from anon, authenticated;
-revoke all on public.restaurant_rate_history from anon, authenticated;
+    record = {
+        "restaurant_id": restaurant_id,
+        "direct_pct": float(payload["direct_pct"]),
+        "direct_flat_cad": float(payload["direct_flat_cad"]),
+        "uber_eats_pct": payload.get("uber_eats_pct"),
+        "doordash_pct": payload.get("doordash_pct"),
+        "skip_pct": payload.get("skip_pct"),
+        "avg_order_cad": float(payload.get("avg_order_cad", DEFAULT_AVG_ORDER_CAD)),
+        "monthly_uber_orders": int(payload.get("monthly_uber_orders", 0)),
+        "monthly_dd_orders": int(payload.get("monthly_dd_orders", 0)),
+        "monthly_skip_orders": int(payload.get("monthly_skip_orders", 0)),
+        "rate_source": payload.get("rate_source", "owner_submitted"),
+        "notes": payload.get("notes"),
+    }
+
+    saved = (
+        db.table("restaurant_rates")
+        .upsert(record, on_conflict="restaurant_id")
+        .execute()
+    )
+
+    # Append-only audit trail for every rate save
+    db.table("restaurant_rate_history").insert(
+        {
+            "restaurant_id": restaurant_id,
+            "direct_pct": record["direct_pct"],
+            "direct_flat_cad": record["direct_flat_cad"],
+            "uber_eats_pct": record["uber_eats_pct"],
+            "doordash_pct": record["doordash_pct"],
+            "skip_pct": record["skip_pct"],
+            "rate_source": record["rate_source"],
+        }
+    ).execute()
+
+    out = dict(saved.data[0]) if saved.data else record
+    out["is_default"] = False
+    return out
