@@ -475,6 +475,30 @@ def admin_ping():
     return {"admin": True}
 
 
+def _fetch_qr_scans(db, restaurant_id: str) -> tuple[list[dict], str]:
+    last_exc: Exception | None = None
+    for order_col in ("scanned_at", "created_at", "id"):
+        try:
+            scans_resp = (
+                db.table("qr_scans")
+                .select("*")
+                .eq("restaurant_id", restaurant_id)
+                .order(order_col, desc=True)
+                .limit(1000)
+                .execute()
+            )
+            return scans_resp.data or [], order_col
+        except Exception as exc:
+            last_exc = exc
+            msg = str(exc).lower()
+            if "42703" in msg or ("column" in msg and "does not exist" in msg):
+                continue
+            raise
+    if last_exc is not None:
+        raise last_exc
+    return [], "id"
+
+
 @app.get(
     "/admin/restaurants/{slug}/scans",
     dependencies=[Depends(rate_limit_admin), Depends(require_admin)],
@@ -495,15 +519,7 @@ def admin_get_scans_summary(slug: str, limit: int = Query(default=20, ge=1, le=2
         raise HTTPException(status_code=404, detail="restaurant not found")
 
     restaurant = rest_resp.data[0]
-    scans_resp = (
-        db.table("qr_scans")
-        .select("id, ip_hash, referer, user_agent, created_at")
-        .eq("restaurant_id", restaurant["id"])
-        .order("created_at", desc=True)
-        .limit(1000)
-        .execute()
-    )
-    rows = scans_resp.data or []
+    rows, ordered_by = _fetch_qr_scans(db, restaurant["id"])
 
     unique_hashes = {r["ip_hash"] for r in rows if r.get("ip_hash")}
     referer_counts = Counter(
@@ -516,7 +532,7 @@ def admin_get_scans_summary(slug: str, limit: int = Query(default=20, ge=1, le=2
     recent = [
         {
             "id": r.get("id"),
-            "created_at": r.get("created_at"),
+            "timestamp": r.get("created_at") or r.get("scanned_at"),
             "referer": r.get("referer") or "direct",
             "ip_hash_prefix": (r.get("ip_hash") or "")[:10],
         }
@@ -526,6 +542,7 @@ def admin_get_scans_summary(slug: str, limit: int = Query(default=20, ge=1, le=2
     return {
         "slug": restaurant["slug"],
         "restaurant_name": restaurant["name"],
+        "ordered_by": ordered_by,
         "total_scans": len(rows),
         "unique_visitors": len(unique_hashes),
         "sample_window": len(rows),
