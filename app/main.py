@@ -2,13 +2,17 @@
 MarginBack — FastAPI starter (app/main.py)
 
 What this file does today:
-  1. GET /r/{slug}        Live QR redirect. Looks up the restaurant in Supabase,
-                          logs the scan (skipping link-preview bots), redirects.
-  2. GET /preview/audit   Local-only page that renders templates/audit_1page.html
-                          with sample Brantford data. No database needed.
-  3. GET /health          Simple "am I alive" check for Railway.
-  4. GET /admin/ping      Example of an endpoint protected by ADMIN_API_KEY.
-                          Your future Apify endpoints will use the same guard.
+  1. GET /r/{slug}                              Live QR redirect. Looks up the restaurant in Supabase,
+                                                  logs the scan (skipping link-preview bots), redirects.
+  2. GET /audit/{slug}                          DB-backed 1-page audit rendered from Supabase
+                                                  restaurants, menu_items, and platform_prices.
+  3. GET /preview/audit                           Local-only page that renders templates/audit_1page.html
+                                                  with sample Brantford data. No database needed.
+  4. GET /health                                  Simple "am I alive" check for Railway.
+  5. GET /admin/ping                              Example of an endpoint protected by ADMIN_API_KEY.
+  6. POST /admin/restaurants/{slug}/collect       Apify snapshot collector (admin only).
+  7. POST /admin/restaurants/{slug}/parse         Parse Uber Eats snapshot into menu_items + platform_prices.
+  8. POST /admin/restaurants/{slug}/sync-direct   Free direct-website menu extractor + Supabase sync.
 
 Run locally (from the project root, in Git Bash):
     uvicorn app.main:app --reload
@@ -325,6 +329,79 @@ def preview_audit(request: Request):
     return templates.TemplateResponse(request, "audit_1page.html", context)
 
 
+@app.get("/audit/{slug}", response_class=HTMLResponse)
+def live_audit(slug: str, request: Request):
+    if len(slug) > 60 or not SLUG_PATTERN.match(slug):
+        raise HTTPException(status_code=404)
+
+    db = get_db()
+    rest_resp = (
+        db.table("restaurants")
+        .select("id, name, slug, address, city, website_url, direct_url, is_active")
+        .eq("slug", slug)
+        .eq("is_active", True)
+        .limit(1)
+        .execute()
+    )
+    if not rest_resp.data:
+        raise HTTPException(status_code=404, detail="restaurant not found")
+
+    restaurant = rest_resp.data[0]
+    restaurant["is_sample"] = False
+
+    items_resp = (
+        db.table("menu_items")
+        .select("id, name, category, direct_price, is_available")
+        .eq("restaurant_id", restaurant["id"])
+        .eq("is_available", True)
+        .execute()
+    )
+    menu_items = items_resp.data or []
+
+    item_ids = [row["id"] for row in menu_items if row.get("id")]
+    prices_by_item: dict[str, dict[str, float]] = {}
+    if item_ids:
+        prices_resp = (
+            db.table("platform_prices")
+            .select("menu_item_id, platform, price")
+            .in_("menu_item_id", item_ids)
+            .execute()
+        )
+        for p in prices_resp.data or []:
+            prices_by_item.setdefault(p["menu_item_id"], {})[p["platform"]] = float(p["price"])
+
+    direct_prices = [
+        float(r["direct_price"])
+        for r in menu_items
+        if r.get("direct_price") is not None
+    ]
+    spreads: list[float] = []
+    for row in menu_items:
+        d_price = row.get("direct_price")
+        if d_price is None:
+            continue
+        p_map = prices_by_item.get(row["id"], {})
+        for app_key in ("uber_eats", "doordash", "skip"):
+            if app_key in p_map:
+                spreads.append(round(p_map[app_key] - float(d_price), 2))
+
+    avg_order = round(sum(direct_prices) / len(direct_prices), 2) if direct_prices else 40.0
+
+    # Fallback to SAMPLE_MONTHLY_ORDERS until per-restaurant volume rows exist
+    monthly_orders = dict(SAMPLE_MONTHLY_ORDERS)
+    context = build_audit_context(
+        restaurant=restaurant,
+        monthly_orders=monthly_orders,
+        avg_order=avg_order,
+    )
+    context["menu_item_count"] = len(menu_items)
+    context["priced_direct_count"] = len(direct_prices)
+    context["avg_menu_markup"] = round(sum(spreads) / len(spreads), 2) if spreads else None
+    context["menu_items"] = menu_items[:25]
+
+    return templates.TemplateResponse(request, "audit_1page.html", context)
+
+
 # ---------------------------------------------------------------------
 # Utility routes
 # ---------------------------------------------------------------------
@@ -377,3 +454,23 @@ def admin_parse(slug: str):
         raise HTTPException(status_code=404, detail="restaurant not found")
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
+
+
+# Free direct-website menu pull + snapshot cache + menu_items.direct_price upsert
+class DirectSyncRequest(BaseModel):
+    url: str                 # restaurant's own website / direct ordering URL
+    force: bool = False      # True = re-sync even if HTML hash matches
+
+
+@app.post("/admin/restaurants/{slug}/sync-direct", dependencies=[Depends(require_admin)])
+def admin_sync_direct(slug: str, body: DirectSyncRequest):
+    if not is_safe_url(body.url) or not body.url.startswith("https://"):
+        raise HTTPException(status_code=422, detail="url must be https")
+    from app.direct_sync import sync_direct_menu  # lazy import
+
+    try:
+        return sync_direct_menu(get_db(), slug, body.url, force=body.force)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="restaurant not found")
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"direct sync failed: {exc}")

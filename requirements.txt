@@ -5,3 +5,5 @@ jinja2
 qrcode[pil]
 python-dotenv
 apify-client
+httpx
+beautifulsoup4
