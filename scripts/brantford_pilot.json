@@ -1,12 +1,11 @@
-cat <<'EOF' > scripts/brantford_pilot.json
 [
   {
     "slug": "willow-table",
     "direct_url": "https://TODO_REPLACE_WILLOW_TABLE_DIRECT_ORDER",
     "rates": {
       "direct_pct": 0.029,
-      "direct_flat_cad": 0.30,
-      "uber_eats_pct": 0.30,
+      "direct_flat_cad": 0.3,
+      "uber_eats_pct": 0.3,
       "doordash_pct": 0.25,
       "skip_pct": 0.25,
       "avg_order_cad": 40.0,
@@ -22,8 +21,8 @@ cat <<'EOF' > scripts/brantford_pilot.json
     "direct_url": "https://sociabletavern.ca/",
     "rates": {
       "direct_pct": 0.029,
-      "direct_flat_cad": 0.30,
-      "uber_eats_pct": 0.30,
+      "direct_flat_cad": 0.3,
+      "uber_eats_pct": 0.3,
       "doordash_pct": 0.25,
       "skip_pct": 0.25,
       "avg_order_cad": 40.0,
@@ -39,8 +38,8 @@ cat <<'EOF' > scripts/brantford_pilot.json
     "direct_url": "https://brandis.ca/menu",
     "rates": {
       "direct_pct": 0.029,
-      "direct_flat_cad": 0.30,
-      "uber_eats_pct": 0.30,
+      "direct_flat_cad": 0.3,
+      "uber_eats_pct": 0.3,
       "doordash_pct": 0.25,
       "skip_pct": 0.25,
       "avg_order_cad": 40.0,
@@ -56,8 +55,8 @@ cat <<'EOF' > scripts/brantford_pilot.json
     "direct_url": "https://symposiumcafe.com/locations/brantford-restaurants",
     "rates": {
       "direct_pct": 0.029,
-      "direct_flat_cad": 0.30,
-      "uber_eats_pct": 0.30,
+      "direct_flat_cad": 0.3,
+      "uber_eats_pct": 0.3,
       "doordash_pct": 0.25,
       "skip_pct": 0.25,
       "avg_order_cad": 40.0,
@@ -73,8 +72,8 @@ cat <<'EOF' > scripts/brantford_pilot.json
     "direct_url": "https://hudsonpublic.ca/",
     "rates": {
       "direct_pct": 0.029,
-      "direct_flat_cad": 0.30,
-      "uber_eats_pct": 0.30,
+      "direct_flat_cad": 0.3,
+      "uber_eats_pct": 0.3,
       "doordash_pct": 0.25,
       "skip_pct": 0.25,
       "avg_order_cad": 40.0,
@@ -90,8 +89,8 @@ cat <<'EOF' > scripts/brantford_pilot.json
     "direct_url": "https://mariasoriginalpizza.ca/",
     "rates": {
       "direct_pct": 0.029,
-      "direct_flat_cad": 0.30,
-      "uber_eats_pct": 0.30,
+      "direct_flat_cad": 0.3,
+      "uber_eats_pct": 0.3,
       "doordash_pct": 0.25,
       "skip_pct": 0.25,
       "avg_order_cad": 40.0,
@@ -107,8 +106,8 @@ cat <<'EOF' > scripts/brantford_pilot.json
     "direct_url": "https://www.mercasa.ca/",
     "rates": {
       "direct_pct": 0.029,
-      "direct_flat_cad": 0.30,
-      "uber_eats_pct": 0.30,
+      "direct_flat_cad": 0.3,
+      "uber_eats_pct": 0.3,
       "doordash_pct": 0.25,
       "skip_pct": 0.25,
       "avg_order_cad": 40.0,
@@ -124,8 +123,8 @@ cat <<'EOF' > scripts/brantford_pilot.json
     "direct_url": "https://www.ninenorth.ca/",
     "rates": {
       "direct_pct": 0.029,
-      "direct_flat_cad": 0.30,
-      "uber_eats_pct": 0.30,
+      "direct_flat_cad": 0.3,
+      "uber_eats_pct": 0.3,
       "doordash_pct": 0.25,
       "skip_pct": 0.25,
       "avg_order_cad": 40.0,
@@ -141,8 +140,8 @@ cat <<'EOF' > scripts/brantford_pilot.json
     "direct_url": "https://www.altitudecoffee.ca/",
     "rates": {
       "direct_pct": 0.029,
-      "direct_flat_cad": 0.30,
-      "uber_eats_pct": 0.30,
+      "direct_flat_cad": 0.3,
+      "uber_eats_pct": 0.3,
       "doordash_pct": 0.25,
       "skip_pct": 0.25,
       "avg_order_cad": 40.0,
@@ -158,8 +157,8 @@ cat <<'EOF' > scripts/brantford_pilot.json
     "direct_url": "https://daireedelite.ca/",
     "rates": {
       "direct_pct": 0.029,
-      "direct_flat_cad": 0.30,
-      "uber_eats_pct": 0.30,
+      "direct_flat_cad": 0.3,
+      "uber_eats_pct": 0.3,
       "doordash_pct": 0.25,
       "skip_pct": 0.25,
       "avg_order_cad": 40.0,
@@ -175,8 +174,8 @@ cat <<'EOF' > scripts/brantford_pilot.json
     "direct_url": "https://dspotdessert.com/location/brantford/",
     "rates": {
       "direct_pct": 0.029,
-      "direct_flat_cad": 0.30,
-      "uber_eats_pct": 0.30,
+      "direct_flat_cad": 0.3,
+      "uber_eats_pct": 0.3,
       "doordash_pct": 0.25,
       "skip_pct": 0.25,
       "avg_order_cad": 40.0,
@@ -188,4 +187,3 @@ cat <<'EOF' > scripts/brantford_pilot.json
     }
   }
 ]
-EOF
