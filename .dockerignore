@@ -1,5 +1,27 @@
-.env
+# Virtual environments & caches
 .venv/
+venv/
 __pycache__/
-*.pyc
-node_modules
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+
+# Node artifacts (not needed in the Python runtime image)
+node_modules/
+npm-debug.log*
+
+# Local secrets & editor metadata
+.env
+.env.*
+!.env.example
+.git/
+.github/
+.vscode/
+.idea/
+
+# Docs, SQL migrations, and local notes
+*.md
+supabase/
+PITCH_SCRIPT.md
+check_apify.py
